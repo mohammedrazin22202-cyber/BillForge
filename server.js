@@ -8,13 +8,185 @@ const PORT = process.env.PORT || 7777;
 
 loadLocalEnv();
 
-const MONGO_URI = process.env.MONGODB_URI || process.env.MONGODB_URL;
-if (!MONGO_URI) {
-  console.error('ERROR: MONGODB_URI or MONGODB_URL environment variable is not set. Exiting.');
-  process.exit(1);
-}
-const client = new MongoClient(MONGO_URI);
+const DB_TYPE = process.env.DB_TYPE || (process.env.MONGODB_URI ? 'mongodb' : 'local');
+const useLocalStorage = DB_TYPE === 'local';
+
+let client = null;
 let db = null;
+
+if (!useLocalStorage) {
+  const MONGO_URI = process.env.MONGODB_URI || process.env.MONGODB_URL;
+  if (!MONGO_URI) {
+    console.error('ERROR: MONGODB_URI or MONGODB_URL environment variable is not set. Exiting.');
+    process.exit(1);
+  }
+  client = new MongoClient(MONGO_URI);
+}
+
+const dbFolder = path.join(ROOT, 'db');
+if (!fs.existsSync(dbFolder)) {
+  fs.mkdirSync(dbFolder, { recursive: true });
+}
+
+function readJsonFile(filename, defaultVal = []) {
+  const filePath = path.join(dbFolder, filename);
+  if (!fs.existsSync(filePath)) {
+    try {
+      fs.writeFileSync(filePath, JSON.stringify(defaultVal, null, 2), 'utf8');
+    } catch (err) {
+      console.error(`Error creating default file ${filename}:`, err);
+    }
+    return defaultVal;
+  }
+  try {
+    const content = fs.readFileSync(filePath, 'utf8');
+    return JSON.parse(content) || defaultVal;
+  } catch (err) {
+    console.error(`Error reading file ${filename}:`, err);
+    return defaultVal;
+  }
+}
+
+function writeJsonFile(filename, data) {
+  const filePath = path.join(dbFolder, filename);
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  } catch (err) {
+    console.error(`Error writing file ${filename}:`, err);
+  }
+}
+
+function matchItem(item, query) {
+  if (!query || Object.keys(query).length === 0) return true;
+  for (const key in query) {
+    const val = query[key];
+    if (val && typeof val === 'object') {
+      if ('$gt' in val) {
+        if (!(item[key] > val.$gt)) return false;
+      } else if ('$regex' in val) {
+        let regex = val.$regex;
+        if (!(regex instanceof RegExp)) {
+          regex = new RegExp(regex);
+        }
+        if (!regex.test(item[key])) return false;
+      } else {
+        if (JSON.stringify(item[key]) !== JSON.stringify(val)) return false;
+      }
+    } else {
+      if (item[key] !== val) return false;
+    }
+  }
+  return true;
+}
+
+const localDbWrapper = {
+  collection(collectionName) {
+    let filename = '';
+    if (collectionName === 'Invoices') filename = 'invoices.json';
+    else if (collectionName === 'Parties') filename = 'customers.json';
+    else if (collectionName === 'Payments') filename = 'payments.json';
+    else if (collectionName === 'SupplierPayments') filename = 'supplier_payments.json';
+    else if (collectionName === 'Products') filename = 'products.json';
+    else if (collectionName === 'Lots') filename = 'lots.json';
+    else if (collectionName === 'StockTransactions') filename = 'stock_transactions.json';
+    else if (collectionName === 'Purchases') filename = 'purchases.json';
+
+    return {
+      find(query = {}) {
+        const data = readJsonFile(filename);
+        let filtered = data.filter(item => matchItem(item, query));
+
+        const cursor = {
+          sort(sortQuery) {
+            const sortKey = Object.keys(sortQuery)[0];
+            if (sortKey) {
+              const sortDir = sortQuery[sortKey];
+              filtered.sort((a, b) => {
+                const valA = a[sortKey];
+                const valB = b[sortKey];
+                if (typeof valA === 'string' && typeof valB === 'string') {
+                  return valA.localeCompare(valB, undefined, { sensitivity: 'base' }) * sortDir;
+                }
+                if (valA < valB) return -1 * sortDir;
+                if (valA > valB) return 1 * sortDir;
+                return 0;
+              });
+            }
+            return this;
+          },
+          limit(limitVal) {
+            filtered = filtered.slice(0, limitVal);
+            return this;
+          },
+          async toArray() {
+            return filtered;
+          }
+        };
+        return cursor;
+      },
+
+      async findOne(query) {
+        const cursor = this.find(query);
+        const results = await cursor.toArray();
+        return results[0] || null;
+      },
+
+      async insertOne(doc) {
+        const data = readJsonFile(filename);
+        data.push(doc);
+        writeJsonFile(filename, data);
+        return { insertedId: doc._id || doc.id || Date.now() };
+      },
+
+      async insertMany(docs) {
+        const data = readJsonFile(filename);
+        data.push(...docs);
+        writeJsonFile(filename, data);
+        return { insertedCount: docs.length };
+      },
+
+      async replaceOne(query, doc, options = {}) {
+        const data = readJsonFile(filename);
+        const index = data.findIndex(item => matchItem(item, query));
+        if (index !== -1) {
+          data[index] = doc;
+        } else if (options.upsert) {
+          data.push(doc);
+        }
+        writeJsonFile(filename, data);
+        return { matchedCount: index !== -1 ? 1 : 0, modifiedCount: index !== -1 ? 1 : 0 };
+      },
+
+      async updateOne(query, updateDoc) {
+        const data = readJsonFile(filename);
+        const index = data.findIndex(item => matchItem(item, query));
+        if (index !== -1 && updateDoc.$set) {
+          data[index] = { ...data[index], ...updateDoc.$set };
+          writeJsonFile(filename, data);
+        }
+        return { matchedCount: index !== -1 ? 1 : 0, modifiedCount: index !== -1 ? 1 : 0 };
+      },
+
+      async deleteOne(query) {
+        const data = readJsonFile(filename);
+        const index = data.findIndex(item => matchItem(item, query));
+        if (index !== -1) {
+          data.splice(index, 1);
+          writeJsonFile(filename, data);
+        }
+        return { deletedCount: index !== -1 ? 1 : 0 };
+      },
+
+      async deleteMany(query) {
+        let data = readJsonFile(filename);
+        const initialLength = data.length;
+        data = data.filter(item => !matchItem(item, query));
+        writeJsonFile(filename, data);
+        return { deletedCount: initialLength - data.length };
+      }
+    };
+  }
+};
 
 function loadLocalEnv() {
   const envPath = path.join(ROOT, '.env');
@@ -43,7 +215,107 @@ function loadLocalEnv() {
   }
 }
 
+function hybridDbWrapper(mongoDb) {
+  return {
+    collection(collectionName) {
+      const mongoCol = mongoDb.collection(collectionName);
+      const localCol = localDbWrapper.collection(collectionName);
+
+      return {
+        find(query) {
+          return mongoCol.find(query);
+        },
+        async findOne(query) {
+          return await mongoCol.findOne(query);
+        },
+        async insertOne(doc) {
+          const res = await mongoCol.insertOne(doc);
+          try {
+            await localCol.insertOne(doc);
+          } catch (e) {
+            console.error('Failed to sync insertOne to local storage:', e);
+          }
+          return res;
+        },
+        async insertMany(docs) {
+          const res = await mongoCol.insertMany(docs);
+          try {
+            await localCol.insertMany(docs);
+          } catch (e) {
+            console.error('Failed to sync insertMany to local storage:', e);
+          }
+          return res;
+        },
+        async replaceOne(query, doc, options) {
+          const res = await mongoCol.replaceOne(query, doc, options);
+          try {
+            await localCol.replaceOne(query, doc, options);
+          } catch (e) {
+            console.error('Failed to sync replaceOne to local storage:', e);
+          }
+          return res;
+        },
+        async updateOne(query, updateDoc) {
+          const res = await mongoCol.updateOne(query, updateDoc);
+          try {
+            await localCol.updateOne(query, updateDoc);
+          } catch (e) {
+            console.error('Failed to sync updateOne to local storage:', e);
+          }
+          return res;
+        },
+        async deleteOne(query) {
+          const res = await mongoCol.deleteOne(query);
+          try {
+            await localCol.deleteOne(query);
+          } catch (e) {
+            console.error('Failed to sync deleteOne to local storage:', e);
+          }
+          return res;
+        },
+        async deleteMany(query) {
+          const res = await mongoCol.deleteMany(query);
+          try {
+            await localCol.deleteMany(query);
+          } catch (e) {
+            console.error('Failed to sync deleteMany to local storage:', e);
+          }
+          return res;
+        }
+      };
+    }
+  };
+}
+
+async function syncMongoToLocal() {
+  try {
+    const mongoDb = client.db('Billify');
+    const collections = [
+      { name: 'Invoices', file: 'invoices.json' },
+      { name: 'Parties', file: 'customers.json' },
+      { name: 'Payments', file: 'payments.json' },
+      { name: 'SupplierPayments', file: 'supplier_payments.json' },
+      { name: 'Products', file: 'products.json' },
+      { name: 'Lots', file: 'lots.json' },
+      { name: 'StockTransactions', file: 'stock_transactions.json' },
+      { name: 'Purchases', file: 'purchases.json' }
+    ];
+
+    console.log('Syncing MongoDB Atlas data to local JSON files...');
+    for (const col of collections) {
+      const docs = await mongoDb.collection(col.name).find({}).toArray();
+      writeJsonFile(col.file, docs);
+    }
+    console.log('Sync completed successfully.');
+  } catch (err) {
+    console.error('Failed to sync MongoDB Atlas to local JSON files:', err);
+  }
+}
+
 async function connectDb() {
+  if (useLocalStorage) {
+    return localDbWrapper;
+  }
   if (!db) {
     try {
       await client.connect();
@@ -56,7 +328,7 @@ async function connectDb() {
   if (!db) {
     throw new Error('Database connection not established');
   }
-  return db;
+  return hybridDbWrapper(db);
 }
 
 const MIME = {
@@ -68,7 +340,13 @@ const MIME = {
 };
 
 function initDb() {
-  connectDb().catch(err => {
+  if (useLocalStorage) {
+    console.log('Running in Local JSON File Storage mode.');
+    return;
+  }
+  connectDb().then(async () => {
+    await syncMongoToLocal();
+  }).catch(err => {
     console.error('Failed to connect to database in initDb:', err);
   });
 }
@@ -329,10 +607,23 @@ async function savePurchase(data) {
   if (!purchase.supplier) return { error: 'Supplier is required' };
 
   const database = await connectDb();
-  const wasStockUpdated = purchase.stockUpdated;
+  let wasStockUpdated = purchase.stockUpdated;
 
   // Check if there's an existing record to know if stock was already applied
   const existing = await database.collection('Purchases').findOne({ id: purchase.id });
+
+  if (existing && existing.stockUpdated) {
+    // Revert the old stock:
+    const oldBillNo = existing.billNo;
+    const regex = new RegExp(`^Purchase Bill:\\s*${oldBillNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|\\(|$)`, 'i');
+    await database.collection('Lots').deleteMany({ purchaseNo: { $regex: regex } });
+    await database.collection('StockTransactions').deleteMany({ reason: { $regex: regex } });
+
+    // Mark as false so that the stock will be re-applied or left unupdated if status changed
+    wasStockUpdated = false;
+    existing.stockUpdated = false;
+    purchase.stockUpdated = false;
+  }
 
   await database.collection('Purchases').replaceOne(
     { id: purchase.id },
@@ -966,6 +1257,7 @@ if (require.main === module) {
 
 module.exports = {
   initDb,
+  connectDb,
   readDb,
   writeDb,
   readParties,

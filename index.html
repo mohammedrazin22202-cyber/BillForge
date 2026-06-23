@@ -1382,7 +1382,7 @@ async function initApp() {
   invoices = await loadInvoicesFromStore();
   customers = await loadCustomersFromStore();
   initDates();autoInvNo();addLine();
-  bindNav();bindActions();renderCustomerOptions();renderList();updateBadge();updateCustomerBadge();
+  bindNav();bindActions();renderCustomerOptions();renderList();updateBadge();updateCustomerBadge();switchTo('purchases');
 
   // Bind logout listener
   g('logoutBtn')?.addEventListener('click', async () => {
@@ -3761,9 +3761,22 @@ function sendOrderMessage(){
   g('smsLink').href=d?`sms:${d}?body=${enc}`:`sms:?body=${enc}`;
   g('msgOverlay').classList.add('open');
 }
-function sendPurchaseOrderMessage(){
-  const supName=g('pbSupplier')?.value?.trim()||'Supplier';
+async function sendPurchaseOrderMessage(){
+  const supName=g('pbSupplier')?.value?.trim();
+  if (!supName) {
+    toast('Supplier name is required', 'error');
+    return;
+  }
   const sup=customers.find(c=>c.partyType==='supplier'&&c.name.toLowerCase()===supName.toLowerCase());
+  if (!sup) {
+    const confirmed = await showConfirmModal('Supplier Not Registered', `Supplier "${supName}" is not registered. You must register the supplier to save their phone number before sending messages. Would you like to add them now?`, 'Add Supplier');
+    if (confirmed) {
+      openAddSupplierModal(supName, true, (savedSupplier) => {
+        sendPurchaseOrderMessage();
+      });
+    }
+    return;
+  }
   const phone=(sup?.phone||'').replace(/\s+/g,'');
   const billNo=g('pbBillNo')?.value||'\u2014',billDate=g('pbBillDate')?.value||'',sym=currSym();
   const boxBlocks=purchaseBoxes.map((b,i)=>{
@@ -4620,17 +4633,9 @@ function confirmExportPDF() {
 
 function getActiveReportConfig() {
   const activeNav = document.querySelector('.nav-item.active');
-  const activeView = activeNav ? activeNav.dataset.view : 'list';
+  const activeView = activeNav ? activeNav.dataset.view : 'purchases';
 
-  if (activeView === 'purchases' || activeView === 'payments') {
-    return {
-      type: 'combined_purchases_payments',
-      title: 'Purchases & Payments',
-      list: [],
-      dateKey: '',
-      downloadFn: null
-    };
-  } else if (activeView === 'collections') {
+  if (activeView === 'collections') {
     return {
       type: 'customerPayments',
       title: 'Customer Collections',
@@ -4638,14 +4643,22 @@ function getActiveReportConfig() {
       dateKey: 'date',
       downloadFn: downloadAllCustomerPaymentsPDF
     };
-  } else {
-    // Default to Invoices
+  } else if (activeView === 'list' || activeView === 'create' || activeView === 'customers') {
     return {
       type: 'invoices',
       title: 'Invoice Reports',
       list: invoices,
       dateKey: 'invDate',
       downloadFn: downloadAllInvoicesPDF
+    };
+  } else {
+    // Default to combined purchases and payments for supplier, purchases, payments, ledger, stats
+    return {
+      type: 'combined_purchases_payments',
+      title: 'Purchases & Payments',
+      list: [],
+      dateKey: '',
+      downloadFn: null
     };
   }
 }
@@ -7434,11 +7447,11 @@ function openSupplierLedger(supplierName){
     const pdate=e.date||'';
     return`<tr style="border-bottom:1px solid var(--rule)" data-entry-idx="${i}">
       <td style="padding:7px 4px;text-align:center;width:28px"><input type="checkbox" class="ledger-cb" checked data-idx="${i}"/></td>
-      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:11px;color:var(--ink3)" data-date="${pdate}">${pdate||'—'}</td>
-      <td style="padding:7px 8px;font-size:12px"><span class="ledger-type" data-type="${e.type}" style="padding:2px 7px;border-radius:4px;font-size:10px;font-weight:600;background:${e.isDebit?'rgba(200,80,42,0.1)':'rgba(42,122,80,0.1)'};color:${e.isDebit?'var(--accent)':'var(--green)'}">${e.type}</span></td>
+      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:11px;color:var(--ink3);white-space:nowrap" data-date="${pdate}">${pdate||'—'}</td>
+      <td style="padding:7px 8px;font-size:12px;white-space:nowrap"><span class="ledger-type" data-type="${e.type}" style="padding:2px 7px;border-radius:4px;font-size:10px;font-weight:600;background:${e.isDebit?'rgba(200,80,42,0.1)':'rgba(42,122,80,0.1)'};color:${e.isDebit?'var(--accent)':'var(--green)'}">${e.type}</span></td>
       <td style="padding:7px 8px;font-size:12px;color:var(--ink3)">${refDisplay}</td>
-      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:12px;color:${e.isDebit?'var(--accent)':'var(--green)'};text-align:right" class="ledger-amount">${e.isDebit?'':'+'}₹ ${fmt(e.amount)}</td>
-      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:12px;font-weight:600;color:${rc};text-align:right">₹ ${fmt(Math.abs(run))}</td>
+      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:12px;color:${e.isDebit?'var(--accent)':'var(--green)'};text-align:right;white-space:nowrap" class="ledger-amount">${e.isDebit?'':'+'}₹ ${fmt(e.amount)}</td>
+      <td style="padding:7px 8px;font-family:var(--ff-mono);font-size:12px;font-weight:600;color:${rc};text-align:right;white-space:nowrap">₹ ${fmt(Math.abs(run))}</td>
     </tr>`;
   }).join('');
   const html=`<div style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
@@ -7451,6 +7464,13 @@ function openSupplierLedger(supplierName){
       <div style="font-size:22px;font-weight:700;color:${balColor};font-family:var(--ff-mono)">₹ ${fmt(Math.abs(bal))}</div>
       <div style="font-size:10px;color:${balColor}">${bal>0?'You Owe':bal<0?'Advance':'Settled'}</div>
     </div>
+  </div>
+  <div style="display:flex;justify-content:flex-start;gap:8px;margin-bottom:16px;flex-wrap:wrap;border-bottom:1px solid var(--rule);padding-bottom:12px">
+    <button class="btn btn-accent" style="padding:8px 18px" onclick="g('supLedgerOverlay').classList.remove('open');openRecordSupplierPayment('${esc(supplierName)}')"><i class="fas fa-money-bill-wave" style="font-size:10px"></i> Record Payment</button>
+    <button class="btn btn-outline" onclick="sendFilteredSupplierLedger()" style="border-color:var(--accent);color:var(--accent)"><i class="fab fa-whatsapp" style="font-size:11px"></i> Send Selected</button>
+    <button class="btn btn-outline" onclick="downloadSupplierLedgerPDF()" style="border-color:var(--green);color:var(--green)"><i class="fas fa-file-pdf" style="font-size:11px"></i> PDF</button>
+    <button class="btn btn-outline" onclick="downloadDetailedSupplierReport('${esc(supplierName)}')" style="border-color:var(--blue);color:var(--blue)"><i class="fas fa-file-invoice" style="font-size:11px"></i> Send Detailed Report</button>
+    <button class="btn btn-ghost" style="padding:8px 18px" onclick="g('supLedgerOverlay').classList.remove('open')">Close</button>
   </div>
   <div style="margin-bottom:12px;padding:10px 12px;background:var(--card);border:1px solid var(--border);border-radius:8px">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -7471,21 +7491,14 @@ function openSupplierLedger(supplierName){
   ${entries.length?`<table style="width:100%;border-collapse:collapse;margin-bottom:8px">
     <thead><tr style="border-bottom:2px solid var(--rule)">
       <th style="padding:6px 4px;width:28px"></th>
-      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:left">Date</th>
-      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:left">Type</th>
+      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:left;white-space:nowrap;width:95px">Date</th>
+      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:left;white-space:nowrap;width:80px">Type</th>
       <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:left">Reference</th>
-      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:right">Amount</th>
-      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:right">Balance</th>
+      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:right;white-space:nowrap;width:140px">Amount</th>
+      <th style="padding:6px 8px;font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;font-family:var(--ff-mono);color:var(--ink4);text-align:right;white-space:nowrap;width:140px">Balance</th>
     </tr></thead>
     <tbody id="ledgerTbody">${rows}</tbody>
-  </table>`:'<div style="text-align:center;padding:24px;color:var(--ink4);font-size:13px">No transactions yet</div>'}
-  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap">
-    <button class="btn btn-accent" style="padding:8px 18px" onclick="g('supLedgerOverlay').classList.remove('open');openRecordSupplierPayment('${esc(supplierName)}')"><i class="fas fa-money-bill-wave" style="font-size:10px"></i> Record Payment</button>
-    <button class="btn btn-outline" onclick="sendFilteredSupplierLedger()" style="border-color:var(--accent);color:var(--accent)"><i class="fab fa-whatsapp" style="font-size:11px"></i> Send Selected</button>
-    <button class="btn btn-outline" onclick="downloadSupplierLedgerPDF()" style="border-color:var(--green);color:var(--green)"><i class="fas fa-file-pdf" style="font-size:11px"></i> PDF</button>
-    <button class="btn btn-outline" onclick="downloadDetailedSupplierReport('${esc(supplierName)}')" style="border-color:var(--blue);color:var(--blue)"><i class="fas fa-file-invoice" style="font-size:11px"></i> Send Detailed Report</button>
-    <button class="btn btn-ghost" style="padding:8px 18px" onclick="g('supLedgerOverlay').classList.remove('open')">Close</button>
-  </div>`;
+  </table>`:'<div style="text-align:center;padding:24px;color:var(--ink4);font-size:13px">No transactions yet</div>'}`;
 
   // Attach filter event listeners
   setTimeout(() => {
@@ -7498,7 +7511,7 @@ function openSupplierLedger(supplierName){
   let ov=g('supLedgerOverlay');
   if(!ov){
     ov=document.createElement('div');ov.id='supLedgerOverlay';ov.className='overlay';
-    ov.innerHTML=`<div class="modal msg-modal" style="width:min(700px,95vw)">
+    ov.innerHTML=`<div class="modal msg-modal" style="width:min(850px,95vw)">
       <div class="modal-head"><span class="modal-title" id="supLedgerTitle"><i class="fas fa-book" style="color:var(--blue);margin-right:8px;font-size:14px"></i>Supplier Ledger</span>
       <button class="btn btn-ghost" style="padding:8px 10px" onclick="g('supLedgerOverlay').classList.remove('open')"><i class="fas fa-times"></i></button></div>
       <div class="msg-body" id="supLedgerBody" style="max-height:70vh;overflow-y:auto"></div></div>`;
@@ -7533,7 +7546,7 @@ initApp = async function() {
   updatePaymentsBadge();
   updateSupplierBadge();
   renderStats();
-  switchTo('dash');
+  switchTo('purchases');
 };
 
 </script>
